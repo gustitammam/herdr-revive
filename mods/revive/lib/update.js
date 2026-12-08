@@ -9,7 +9,7 @@
 // the tests can run it under node.
 
 /** The installed version: the same as mod.json and package.json (test/version.test.js). */
-export const VERSION = "0.14.4";
+export const VERSION = "0.14.4-fork.1";
 const CHECK = true;
 // This fork (remote machines, fish, signed records): its own releases, never upstream's over it.
 export const REPO = "gustitammam/herdr-revive";
@@ -28,11 +28,19 @@ const TIMEOUT = 15 * 1000;
  */
 const defaultWait = (ms) => (typeof setTimeout === "function" ? new Promise((r) => setTimeout(r, ms)) : new Promise(() => {}));
 
-/** a > b, for versions like v1.2.3 or 1.2.3. */
+/**
+ * a > b, for versions like v1.2.3 or 1.2.3, and this fork's 1.2.3-fork.N: the
+ * upstream version it follows first, then its own release count. A fork
+ * release is newer than the upstream version it follows (1.2.3-fork.1 >
+ * 1.2.3), and older than the next one (1.2.4).
+ */
 export function newer(a, b) {
-  const parts = (v) => String(v).replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
-  const [x, y] = [parts(a), parts(b)];
-  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  const parse = (v) => {
+    const [base, fork] = String(v).replace(/^v/, "").split(/-fork\./);
+    return [...base.split(".").map((n) => parseInt(n, 10) || 0).concat([0, 0, 0]).slice(0, 3), parseInt(fork, 10) || 0];
+  };
+  const [x, y] = [parse(a), parse(b)];
+  for (let i = 0; i < 4; i++) if (x[i] !== y[i]) return x[i] > y[i];
   return false;
 }
 

@@ -10,7 +10,8 @@ const read = (path) => JSON.parse(readFileSync(new URL(path, root), "utf8"));
 
 test("every mod.json carries the package version", () => {
   const { version } = read("package.json");
-  assert.match(version, /^\d+\.\d+\.\d+$/);
+  // Upstream's version, then this fork's release count.
+  assert.match(version, /^\d+\.\d+\.\d+-fork\.\d+$/);
   const mods = readdirSync(new URL("mods/", root));
   assert.ok(mods.length > 0);
   for (const name of mods) assert.equal(read(`mods/${name}/mod.json`).version, version, name);

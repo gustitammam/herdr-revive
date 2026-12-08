@@ -26,6 +26,12 @@ test("versions compare by number, with or without a v", () => {
   assert.equal(newer("v0.5.2", "0.5.2"), false);
   assert.equal(newer("0.5.1", "0.5.2"), false);
   assert.equal(newer("1.0", "0.9.9"), true);
+  // This fork: upstream's version, then its own release count.
+  assert.equal(newer("v0.14.4-fork.2", "0.14.4-fork.1"), true);
+  assert.equal(newer("0.14.4-fork.1", "0.14.4-fork.1"), false);
+  assert.equal(newer("0.14.4-fork.1", "0.14.4"), true, "a fork release is newer than the upstream version it follows");
+  assert.equal(newer("0.14.5", "0.14.4-fork.9"), true, "and older than upstream's next");
+  assert.equal(newer("0.14.4-fork.10", "0.14.4-fork.9"), true);
 });
 
 test("a newer release is offered after a check, and GitHub is asked at most once a day", async () => {

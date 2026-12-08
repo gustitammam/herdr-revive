@@ -22,6 +22,11 @@
 >   alone, mode 600). Only the exact folders listed pass, never the folders under them. A
 >   session there loads whatever another account left in that folder (`CLAUDE.md`,
 >   `.claude/settings.json`) when it comes back, so list only folders you accept that for.
+>
+> **Versions.** The fork keeps upstream's version and adds its own release count:
+> `0.14.4-fork.1`, `0.14.4-fork.2`, … The count starts again at 1 when the fork follows a
+> new upstream version (`0.14.5-fork.1`). The dialog's update check reads this fork's
+> releases and orders them that way.
 
 [![CI](https://github.com/gustitammam/herdr-revive/actions/workflows/ci.yml/badge.svg)](https://github.com/gustitammam/herdr-revive/actions/workflows/ci.yml)
 

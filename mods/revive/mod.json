@@ -1,2 +1,2 @@
-{ "place": "none", "version": "0.14.4", "title": "Revive", "overlay": { "kind": "dialog", "width": 620 },
+{ "place": "none", "version": "0.14.4-fork.1", "title": "Revive", "overlay": { "kind": "dialog", "width": 620 },
   "palette": [{ "title": "Revive: agent sessions", "command": "mod.open", "args": { "name": "revive" }, "words": "resume fork agents sessions reboot" }] }
