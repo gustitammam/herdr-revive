@@ -172,3 +172,25 @@ test("install puts fish's file in conf.d for a fish account, and uninstall remov
   assert.equal(JSON.parse(run("doctor")).shell.fish, false);
   assert.equal(JSON.parse(run("doctor")).signing, false, "uninstall took the key away");
 });
+
+let hasPython = false;
+try { execFileSync("python3", ["--version"], { stdio: "ignore" }); hasPython = true; } catch { /* none */ }
+
+test("a resumed agent holds the terminal as a job of its own, so herdr-core sees it in front", hasFish && hasPython ? POSIX_HARNESS : { skip: "needs fish and python3" }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "revive-fg-"));
+  const conf = join(dir, "config", "fish", "conf.d");
+  mkdirSync(conf, { recursive: true });
+  writeFileSync(join(conf, "herdr-revive.fish"), fishBlock(ENGINE));
+  // The agent reports its own pid, its process group, and the terminal's foreground group.
+  writeFileSync(join(dir, "claude"), `#!/bin/sh\necho "$$ $(ps -o pgid= -p $$) $(ps -o tpgid= -p $$)" > "${dir}/seen"\n`);
+  writeFileSync(join(dir, "script.fish"), resumeScriptFish({ agent: "claude", session: ID, cwd: null, flags: [] }, "/x/revive.mjs"));
+  writeFileSync(join(dir, "node"), `#!/bin/sh\n[ "$2" = check ] && cat "${dir}/script.fish"\nexit 0\n`);
+  writeFileSync(join(dir, "hc"), "#!/bin/sh\necho '{\"labels\":{\"revive.session\":\"x\"},\"pid\":1}'\n");
+  for (const f of ["claude", "node", "hc"]) chmodSync(join(dir, f), 0o755);
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, XDG_CONFIG_HOME: join(dir, "config"), HC_TERMINAL_ID: "t1", REVIVE_HC: join(dir, "hc") };
+  delete env.REVIVE_SHELL; delete env.REVIVE_TTY;
+  execFileSync("python3", ["-I", resolve("test/helpers/faketerm.py"), "fish", "-i"], { env, stdio: "ignore", timeout: 20_000 });
+  const [pid, pgid, tpgid] = readFileSync(join(dir, "seen"), "utf8").trim().split(/\s+/).map(Number);
+  assert.equal(pgid, pid, "a process group of its own, not the shell's");
+  assert.equal(tpgid, pid, "and the terminal's foreground");
+});

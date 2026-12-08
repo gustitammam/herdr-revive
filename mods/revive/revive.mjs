@@ -1304,7 +1304,8 @@ export function shellBlock(engine = ENGINE) {
  * file has run and the terminal is the shell's. The same steps as the POSIX
  * block then: only in an interactive shell in a herdr terminal, two cheap
  * tests before starting node, and `check`, whose output is fish
- * (resumeScriptFish). fish has no `$PPID`: ps gives it.
+ * (resumeScriptFish), run from the command line so the agent gets the
+ * terminal as a job of its own. fish has no `$PPID`: ps gives it.
  */
 export function fishBlock(engine = ENGINE) {
   const q = fishQuote(engine);
@@ -1331,7 +1332,17 @@ export function fishBlock(engine = ENGINE) {
     "        end",
     // Shells started from this one know it ran here (see ownShell).
     "        set -gx REVIVE_SHELL $fish_pid",
-    '        test -n "$__revive"; and eval $__revive',
+    // Started from the command line, as if typed: fish gives a job started in an
+    // event handler no process group of its own, so the agent would share the
+    // shell's and herdr-core would see the shell, not the agent, in front. The
+    // leading space keeps it out of the history.
+    '        test -n "$__revive"; or return',
+    "        function __revive_go --inherit-variable __revive",
+    "            functions -e __revive_go",
+    "            eval $__revive",
+    "        end",
+    "        commandline -r ' __revive_go'",
+    "        commandline -f execute",
     "    end",
     "end",
     END,
