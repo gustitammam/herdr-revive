@@ -157,7 +157,7 @@ test("install puts fish's file in conf.d for a fish account, and uninstall remov
   const hc = join(home, "hc");
   writeFileSync(hc, `#!/bin/sh\ncase "$1" in ls) echo '{"terminals":[]}' ;; *) exit 1 ;; esac\n`);
   chmodSync(hc, 0o755);
-  const env = { ...process.env, HOME: home, SHELL: "/usr/bin/fish", REVIVE_ACCOUNT_SHELL: "/usr/bin/fish", REVIVE_HC: hc, XDG_CONFIG_HOME: join(home, ".config") };
+  const env = { ...process.env, HOME: home, SHELL: "/usr/bin/fish", REVIVE_ACCOUNT_SHELL: "/usr/bin/fish", REVIVE_HC: hc, REVIVE_KEY: join(home, "key"), XDG_CONFIG_HOME: join(home, ".config") };
   delete env.CLAUDE_CONFIG_DIR; delete env.CODEX_HOME; delete env.ZDOTDIR;
   const run = (...args) => execFileSync("node", [ENGINE, ...args], { encoding: "utf8", env });
   run("install", "--no-codex");
@@ -165,8 +165,10 @@ test("install puts fish's file in conf.d for a fish account, and uninstall remov
   assert.ok(existsSync(file));
   assert.match(readFileSync(file, "utf8"), /--dialect fish/);
   assert.equal(JSON.parse(run("doctor")).shell.fish, true);
+  assert.equal(JSON.parse(run("doctor")).signing, true, "install made the signing key");
   assert.ok(!existsSync(join(home, ".zshrc")), "no zsh file for a fish account");
   run("uninstall");
   assert.ok(!existsSync(file), "the file was Revive's own");
   assert.equal(JSON.parse(run("doctor")).shell.fish, false);
+  assert.equal(JSON.parse(run("doctor")).signing, false, "uninstall took the key away");
 });

@@ -1,6 +1,7 @@
 // pi's extension against a fake pi and a fake engine that logs what it is sent.
 // It is TypeScript, as pi loads it: Node runs it here when it can strip types.
 
+import "./helpers/platform.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, existsSync } from "node:fs";

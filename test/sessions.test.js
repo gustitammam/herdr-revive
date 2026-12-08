@@ -1,6 +1,7 @@
 // Finding a running agent's session from the files it writes, for a session
 // started before Revive's hooks were installed. Fake stores in a temp home.
 
+import "./helpers/platform.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";

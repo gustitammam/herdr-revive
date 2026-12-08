@@ -1,3 +1,4 @@
+import "./helpers/platform.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { engineRunner, onWindows } from "../mods/revive/lib/runtime.js";

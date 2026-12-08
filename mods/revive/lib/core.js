@@ -9,7 +9,31 @@
 
 export const PREFIX = "revive.";
 // `ended` is no longer written; it stays here so clearing removes it from older records.
-export const KEYS = ["agent", "session", "cwd", "flags", "env", "needs", "transcript", "shell", "since", "at", "ended", "resumed", "failed", "auto", "restore"];
+export const KEYS = ["agent", "session", "cwd", "flags", "env", "needs", "transcript", "shell", "since", "at", "ended", "resumed", "failed", "auto", "restore", "sig"];
+
+/**
+ * The labels a record's signature covers (`revive.sig`, see revive.mjs): what
+ * a resume runs. Signed by the engine on the machine the session ran on, with
+ * a key only its user can read, so a label written by anything else (any
+ * program that can talk to herdr-core) carries no valid signature.
+ */
+export const SIGNED = ["agent", "session", "cwd", "flags"];
+
+/**
+ * The text a record's signature is made over: the terminal's local id and the
+ * SIGNED labels exactly as written (`get(k)`: the label's value or undefined).
+ */
+export function signedText(t, get) {
+  const local = String(t ?? "").split("/").pop();
+  return JSON.stringify(["revive/1", local, ...SIGNED.map((k) => (get(k) === undefined || get(k) === null ? "" : String(get(k))))]);
+}
+
+/**
+ * The carried flags an automatic resume leaves out: none for a signed record
+ * (`rec.signed`, set by the engine after checking the signature), else those
+ * the agent's `unattended` rules name.
+ */
+export const unattendedDrops = (rec) => (rec?.signed ? [] : attendedFlags(rec.agent, safeFlags(rec.agent, rec.flags ?? [])).dropped);
 
 /**
  * How an agent's SessionEnd reason is taken: "ignore" (the same process starts
@@ -130,7 +154,9 @@ export function codexPrompt(argv = []) {
  *   automatic resume leaves them out (`unattended`) and says so: a label
  *   writer may be an agent running under restricted permissions, and a
  *   bypass written into a label must not come back unrestricted after a
- *   reboot, with nobody watching it start.
+ *   reboot, with nobody watching it start. A signed record (SIGNED) is the
+ *   exception: its signature shows the engine on its machine wrote it from
+ *   the agent's own command line, so it comes back with every carried flag.
  * - Never carried: flags that make the agent load something it would not
  *   load otherwise, because that runs code or instructions at once on
  *   resume: settings, hooks, extensions, plugins or MCP servers
@@ -837,7 +863,8 @@ export const shortId = (id) => (id ? String(id).slice(0, 8) : "");
 
 /**
  * The command line that resumes or forks a session. `unattended`: for an
- * automatic resume, without the flags that lift approvals or the sandbox.
+ * automatic resume, without the flags that lift approvals or the sandbox,
+ * unless the record is signed (`rec.signed`).
  */
 export function command(rec, kind = "resume", { unattended = false } = {}) {
   const agent = AGENTS[rec?.agent];
@@ -845,7 +872,7 @@ export function command(rec, kind = "resume", { unattended = false } = {}) {
   if (!agent || typeof agent[kind] !== "function" || !validId(rec.session)) return null;
   const flags = safeFlags(rec.agent, rec.flags ?? []);
   // No variables: a resume runs with the shell's own (see `needs`).
-  return agent[kind](rec.session, unattended ? attendedFlags(rec.agent, flags).kept : flags);
+  return agent[kind](rec.session, unattended && !rec.signed ? attendedFlags(rec.agent, flags).kept : flags);
 }
 
 /**
@@ -1129,7 +1156,8 @@ export function resumeLine(rec, { unattended = false, dialect = "posix" } = {}) 
  * session's folder, start the agent, and mark the terminal failed when the
  * agent quits within a few seconds with an error (a session it can't find).
  * Nobody is watching it start, so the flags that lift approvals or the
- * sandbox are left out, and the note says which.
+ * sandbox are left out, and the note says which, unless the record is signed:
+ * then the engine on this machine wrote it, and the session comes back as it ran.
  */
 /** Under the resume note when it restores: it goes on with work, not only the conversation. */
 const RESTORE_NOTE = "  and going on with its unfinished turn (--restore): it may run its tools again";
@@ -1138,7 +1166,7 @@ export function resumeScript(rec, engine) {
   const line = resumeLine(rec, { unattended: true });
   if (!line) return "";
   const name = AGENTS[rec.agent].name;
-  const { dropped } = attendedFlags(rec.agent, safeFlags(rec.agent, rec.flags ?? []));
+  const dropped = unattendedDrops(rec);
   // `↻ Revive  resuming Claude Code session 9e458eb4 · REVIVE_AUTO=0 skips this`,
   // and under it, in yellow, any flag an automatic resume left out.
   const notes = [printfLine([
@@ -1186,7 +1214,7 @@ export function resumeScriptFish(rec, engine) {
   const line = resumeLine(rec, { unattended: true, dialect: "fish" });
   if (!line) return "";
   const name = AGENTS[rec.agent].name;
-  const { dropped } = attendedFlags(rec.agent, safeFlags(rec.agent, rec.flags ?? []));
+  const dropped = unattendedDrops(rec);
   const fish = { dialect: "fish" };
   const notes = [printfLine([
     ["accent", "↻ Revive"], [null, "  resuming "], ["strong", name], [null, ` session ${shortId(rec.session)}`],
@@ -1272,7 +1300,7 @@ export function resumeScriptPwsh(rec, engine) {
   const argv = command(rec, "resume", { unattended: true });
   if (!argv) return "";
   const name = AGENTS[rec.agent].name;
-  const { dropped } = attendedFlags(rec.agent, safeFlags(rec.agent, rec.flags ?? []));
+  const dropped = unattendedDrops(rec);
   const notes = [psLine([
     ["accent", "↻ Revive"], [null, "  resuming "], ["strong", name], [null, ` session ${shortId(rec.session)}`],
     ["dim", " · $env:REVIVE_AUTO = 0 skips this"],

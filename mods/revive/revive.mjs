@@ -28,12 +28,13 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync, copyFileSync, mkdirSync, renameSync, realpathSync, readlinkSync, rmSync, statSync, lstatSync, symlinkSync, chmodSync } from "node:fs";
 import { createConnection } from "node:net";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { homedir, userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
-  AGENTS, agentKey, carriedFlags, safeFlags, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs,
+  signedText, AGENTS, agentKey, carriedFlags, safeFlags, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs,
   stateOf, shouldResume, ownShell, promptShell, coreResumeShell, idleWrappedShell, resumeScript, resumeLine, shQuote, shJoin, validId, needsOf, shortId, needsHint, unresumable,
   resumeScriptPwsh, notResumingLine, dialectFor, fishQuote, resumeScriptFish, parseWinProcesses, psQuote, canRestore,
 } from "./lib/core.js";
@@ -279,11 +280,15 @@ async function hook(args = []) {
     // a known one whose transcript can't be read keeps the folder on record.
     const started = key !== "claude" ? null
       : claudeStartFolder({ dirs: agentDirs(process.env), session, cwd: payload.cwd || null }).cwd || (same ? rec.cwd : null);
-    await label(t, labelArgs({
+    const record = {
       agent: key,
       session,
       cwd: started || payload.cwd || terminal.foreground?.cwd || terminal.cwd || "",
       flags: JSON.stringify(flags),
+    };
+    await label(t, labelArgs({
+      ...record,
+      sig: signRecord(t, record),
       env: null,
       needs: needs.length ? JSON.stringify(needs) : null,
       // pi and omp keep sessions where their flags, environment or settings say: the file named is the one to check.
@@ -518,8 +523,52 @@ function primeOwners(terminals) {
 
 const loadRecord = (labels, terminal) => {
   const rec = readRecord(labels);
-  return exitRecorded(rec, terminal) ? null : vetRecord(rec);
+  if (exitRecorded(rec, terminal)) return null;
+  const vetted = vetRecord(rec);
+  if (vetted) vetted.signed = verified(labels, terminal);
+  return vetted;
 };
+
+// ── signed records ──────────────────────────────────────────────────────────
+
+/**
+ * The key records are signed with: 32 random bytes, in a file only this user
+ * may read. A record whose signature checks out was written by this engine,
+ * not by another program through herdr-core, so its flags come back whole
+ * after a reboot (see `unattendedDrops`). A key file others can read or that
+ * another user owns signs nothing and verifies nothing.
+ * REVIVE_KEY: another file, for tests.
+ */
+const keyFile = () => process.env.REVIVE_KEY || join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "herdr-revive", "key");
+
+export function loadKey({ create = false } = {}) {
+  const file = keyFile();
+  if (create && !existsSync(file)) {
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    try { writeFileSync(file, `${randomBytes(32).toString("hex")}\n`, { mode: 0o600, flag: "wx" }); }
+    catch (err) { if (err?.code !== "EEXIST") throw err; }
+  }
+  try {
+    const st = statSync(file);
+    if (!IS_WIN && ((st.mode & 0o077) || (typeof process.getuid === "function" && st.uid !== process.getuid()))) return null;
+    const key = readFileSync(file, "utf8").trim();
+    return /^[0-9a-f]{64}$/.test(key) ? Buffer.from(key, "hex") : null;
+  } catch { return null; }
+}
+
+/** The signature for a record about to be written to terminal `t`, or null without a key. */
+export function signRecord(t, fields, key = loadKey({ create: true })) {
+  if (!key) return null;
+  return createHmac("sha256", key).update(signedText(t, (k) => fields[k])).digest("hex");
+}
+
+/** Whether terminal `t`'s labels carry a valid signature for their record. */
+export function verified(labels, t, key = loadKey()) {
+  const sig = labels?.["revive.sig"];
+  if (!key || typeof sig !== "string" || !/^[0-9a-f]{64}$/.test(sig)) return false;
+  const want = createHmac("sha256", key).update(signedText(t, (k) => labels[`revive.${k}`])).digest();
+  return timingSafeEqual(want, Buffer.from(sig, "hex"));
+}
 
 // ── the shell ───────────────────────────────────────────────────────────────
 
@@ -861,7 +910,7 @@ async function adoptRunning({ only = null, dry = false } = {}) {
       : seen.get(r.session) > 1 ? "another terminal holds the same session" : undefined;
     if (r.why) { delete r.fields; continue; }
     if (dry) continue;
-    try { await label(r.address, labelArgs(r.fields)); }
+    try { await label(r.address, labelArgs({ ...r.fields, sig: signRecord(r.address, r.fields) })); }
     catch (err) { r.why = `hc label failed: ${String(err?.stderr || err?.message || err).trim()}`; r.failed = true; delete r.fields; }
   }
   if (only && results[0]?.why) throw new Error(`Won't remember ${AGENTS[results[0].agent].name} in ${only}: ${results[0].why}.`);
@@ -1673,6 +1722,15 @@ async function install(args, remove = false) {
       }
     }
   }
+  // The key records are signed with: made once, kept across updates. Without
+  // it nothing is signed, and automatic resumes leave the bypass flags out.
+  if (!remove) {
+    try { if (!loadKey({ create: true })) warnings.push(`${tilde(keyFile())} can be read by others or isn't yours, so records aren't signed and an automatic resume leaves bypass flags out. Make it yours alone: chmod 600 ${keyFile()}`); }
+    catch (err) { warnings.push(`Couldn't make the signing key ${tilde(keyFile())}: ${err.message}`); }
+  } else if (existsSync(keyFile())) {
+    rmSync(keyFile());
+    changed.push(keyFile());
+  }
   // Last, the sessions already running that `adopt` could remember: said,
   // never done. Install also runs on every update and from the dialog, and
   // writes nothing but its own files.
@@ -1759,6 +1817,8 @@ export function doctorReport() {
     // A short wait: the panel asks for this on every refresh.
     muse: musePresent() ? safe(() => Boolean(museState(5_000)?.trusted)) : null,
     shell: Object.fromEntries(Object.entries(RC).map(([s, rc]) => [s, safe(() => { const f = rc(); return Boolean(f) && readText(f).includes(BEGIN); })])),
+    // Whether records are signed, so a reboot brings bypass flags back.
+    signing: safe(() => Boolean(loadKey())),
   };
   // Windows: whether PowerShell runs a profile at all (see executionPolicy).
   if (IS_WIN) report.executionPolicy = executionPolicy();

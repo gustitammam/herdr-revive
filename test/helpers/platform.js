@@ -10,3 +10,12 @@ export const POSIX_HARNESS = WINDOWS ? { skip: "needs the POSIX test harness (sh
 
 /** Options for a test of Windows-only behavior. */
 export const WINDOWS_ONLY = WINDOWS ? {} : { skip: "Windows only" };
+// Records are signed with a key in the person's state folder: never theirs in a
+// test. Every test file imports this one, and the engines tests start inherit it.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+if (!process.env.REVIVE_TEST_KEY_SET) {
+  process.env.REVIVE_KEY = join(mkdtempSync(join(tmpdir(), "revive-key-")), "key");
+  process.env.REVIVE_TEST_KEY_SET = "1";
+}

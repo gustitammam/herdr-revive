@@ -1,3 +1,4 @@
+import "./helpers/platform.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { newer, updater, REPO, RELEASES } from "../mods/revive/lib/update.js";

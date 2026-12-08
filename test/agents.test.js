@@ -1,6 +1,7 @@
 // Factory Droid and Cursor CLI: recognized, their flags carried, their
 // sessions resumed (and forked where the agent can), their hook payloads read.
 
+import "./helpers/platform.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { agentKey, carriedFlags, attendedFlags, command, canFork, hookPayload, endAction, isOneShot } from "../mods/revive/lib/core.js";

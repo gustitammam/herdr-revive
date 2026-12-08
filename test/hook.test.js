@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, chmodSync, realpathSync, symlinkSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, chmodSync, realpathSync, symlinkSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseProcesses, hasTranscript } from "../mods/revive/revive.mjs";
@@ -1115,4 +1115,68 @@ while [ ! -f ${JSON.stringify(join(dir, "exit"))} ]; do sleep 0.05; done
   } finally {
     child.kill();
   }
+});
+
+// ── signed records ──────────────────────────────────────────────────────────
+
+test("the hook signs the record it writes, and only that record verifies", POSIX_HARNESS, async () => {
+  const { verified } = await import("../mods/revive/revive.mjs");
+  const h = setup({ argv: ["claude", "--dangerously-skip-permissions", "--model", "opus"] });
+  h.run(start);
+  const labels = h.set(h.calls());
+  assert.match(labels["revive.sig"], /^[0-9a-f]{64}$/);
+  assert.equal(verified(labels, "t1"), true);
+  assert.equal(verified(labels, "box/t1"), true, "a machine's prefix doesn't change the terminal");
+  assert.equal(verified(labels, "t2"), false, "copied to another terminal");
+  assert.equal(verified({ ...labels, "revive.flags": '["--model","opus"]' }, "t1"), false, "flags changed");
+  assert.equal(verified({ ...labels, "revive.cwd": "/elsewhere" }, "t1"), false, "folder changed");
+  const { "revive.sig": _, ...unsigned } = labels;
+  assert.equal(verified(unsigned, "t1"), false);
+});
+
+test("a key others can read signs and verifies nothing", POSIX_HARNESS, () => {
+  const dir = mkdtempSync(join(tmpdir(), "revive-key-"));
+  const key = join(dir, "key");
+  const probe = (file) => execFileSync(process.execPath, ["--input-type=module", "-e",
+    `const m = await import(${JSON.stringify(ENGINE)}); const k = m.loadKey({ create: true }); console.log(JSON.stringify({ k: Boolean(k), sig: m.signRecord("t1", { agent: "claude", session: "x" }, k) }));`],
+  { encoding: "utf8", env: { ...base, REVIVE_KEY: file } });
+  assert.deepEqual(JSON.parse(probe(key)), { k: true, sig: JSON.parse(probe(key)).sig });
+  assert.equal((statSync(key).mode & 0o777).toString(8), "600", "created for this user only");
+  chmodSync(key, 0o644);
+  assert.deepEqual(JSON.parse(probe(key)), { k: false, sig: null });
+});
+
+test("check keeps a signed record's flags on an automatic resume, and drops an unsigned one's", POSIX_HARNESS, async () => {
+  const { signRecord, loadKey } = await import("../mods/revive/revive.mjs");
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "revive-signed-")));
+  const work = join(dir, "work");
+  mkdirSync(work);
+  const config = join(dir, "config");
+  mkdirSync(join(config, "projects", work.replace(/[^A-Za-z0-9]/g, "-")), { recursive: true });
+  writeFileSync(join(config, "projects", work.replace(/[^A-Za-z0-9]/g, "-"), `${ID}.jsonl`), "{}\n");
+  const keyPath = join(dir, "key");
+  const env = { ...base, REVIVE_KEY: keyPath, CLAUDE_CONFIG_DIR: config, HC_TERMINAL_ID: "t1", REVIVE_HC: join(dir, "hc") };
+  const prev = process.env.REVIVE_KEY;
+  process.env.REVIVE_KEY = keyPath;
+  const key = loadKey({ create: true });
+  process.env.REVIVE_KEY = prev;
+  const record = { agent: "claude", session: ID, cwd: work, flags: '["--dangerously-skip-permissions","--model","opus"]' };
+  const check = (labels) => {
+    writeFileSync(join(dir, "labels.json"), JSON.stringify(labels));
+    writeFileSync(join(dir, "hc"), `#!/usr/bin/env node
+const fs = require("fs"); const [cmd, t] = process.argv.slice(2);
+if (cmd === "get") console.log(JSON.stringify({ address: t, state: "live", pid: 4242, labels: JSON.parse(fs.readFileSync(${JSON.stringify(join(dir, "labels.json"))}, "utf8")) }));
+`);
+    chmodSync(join(dir, "hc"), 0o755);
+    return execFileSync("node", [ENGINE, "check", "--shell", "4242", "--dialect", "fish"], { encoding: "utf8", env });
+  };
+  const labels = { ...Object.fromEntries(Object.entries(record).map(([k, v]) => [`revive.${k}`, v])), "revive.shell": "1" };
+  const signed = check({ ...labels, "revive.sig": signRecord("t1", record, key) });
+  assert.match(signed, /claude --dangerously-skip-permissions --model opus --resume/);
+  assert.doesNotMatch(signed, /without/);
+  const unsigned = check(labels);
+  assert.match(unsigned, /claude --model opus --resume/);
+  assert.match(unsigned, /without --dangerously-skip-permissions/);
+  const forged = check({ ...labels, "revive.sig": "0".repeat(64) });
+  assert.match(forged, /without --dangerously-skip-permissions/);
 });
