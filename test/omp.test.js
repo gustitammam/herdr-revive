@@ -192,3 +192,23 @@ test("the folder a record names is used only as the person's own, real folder", 
   chmodSync(work, 0o755);
   assert.equal(shouldResume({ ...readRecord({ "revive.agent": "omp", "revive.session": ID, "revive.shell": "1" }), cwdRefused: true }, { pid: 2, shellPid: 2 }).go, false);
 });
+
+test("a folder the person trusts passes the folder check, and only that folder", POSIX_HARNESS, async () => {
+  const { trustedFolders } = await import("../mods/revive/revive.mjs");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "revive-trust-")));
+  const shared = join(root, "shared");
+  mkdirSync(shared);
+  chmodSync(shared, 0o1777);
+  const inside = join(shared, "theirs");
+  mkdirSync(inside);
+  chmodSync(inside, 0o777);
+  const list = join(root, "trusted-folders");
+  writeFileSync(list, `# folders I work in\n${shared}\nrelative/ignored\n${join(root, "gone")}\n`, { mode: 0o600 });
+  assert.deepEqual(trustedFolders(list), [shared]);
+  const rec = { agent: "claude", session: "x", cwd: shared };
+  assert.equal(vetRecord(rec, { trusted: [] }).cwdRefused, shared, "refused without the list");
+  assert.equal(vetRecord(rec, { trusted: trustedFolders(list) }).cwd, shared);
+  assert.equal(vetRecord({ ...rec, cwd: inside }, { trusted: trustedFolders(list) }).cwdRefused, inside, "not the folders under it");
+  chmodSync(list, 0o666);
+  assert.deepEqual(trustedFolders(list), [], "a list others can write counts for nothing");
+});

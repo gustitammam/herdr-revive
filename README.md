@@ -16,6 +16,12 @@
 >   by anything else through herdr-core has no valid signature, and its bypass flags are
 >   still left out. This doesn't stop an agent that can already run any command as you
 >   without asking: it can read the key, but it could also change your agent settings.
+> - **Trusted folders.** Revive resumes only into a folder you own that others can't write
+>   to. To work in a shared one such as `/tmp`, list it in
+>   `~/.config/herdr-revive/trusted-folders` (one absolute path per line, the file yours
+>   alone, mode 600). Only the exact folders listed pass, never the folders under them. A
+>   session there loads whatever another account left in that folder (`CLAUDE.md`,
+>   `.claude/settings.json`) when it comes back, so list only folders you accept that for.
 
 [![CI](https://github.com/gustitammam/herdr-revive/actions/workflows/ci.yml/badge.svg)](https://github.com/gustitammam/herdr-revive/actions/workflows/ci.yml)
 

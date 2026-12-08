@@ -448,9 +448,10 @@ async function outlived(t, pid, session, agentPid) {
  * unless that group is the user's own private one (a Linux umask of 002 makes
  * folders group-writable, with a group named after the user and no one else
  * in it). Otherwise `cwdRefused` names the recorded folder, and neither an
- * automatic resume nor one by hand runs.
+ * automatic resume nor one by hand runs. A folder the person listed as
+ * trusted (trustedFolders: `/tmp`, say) passes as it is, exactly that folder.
  */
-export function vetRecord(rec, { uid = process.getuid?.(), gid = process.getgid?.(), win = IS_WIN, owners = winOwners } = {}) {
+export function vetRecord(rec, { uid = process.getuid?.(), gid = process.getgid?.(), win = IS_WIN, owners = winOwners, trusted = trustedFolders() } = {}) {
   if (!rec?.cwd) return rec;
   try {
     const real = realpathSync(rec.cwd);
@@ -463,10 +464,37 @@ export function vetRecord(rec, { uid = process.getuid?.(), gid = process.getgid?
       // PowerShell didn't answer in time: refused, but only for now (see shouldResume).
       return { ...rec, cwd: null, cwdRefused: rec.cwd, ...(owned === null ? { cwdUnknown: true } : {}) };
     }
+    if (st.isDirectory() && trusted.includes(real)) return { ...rec, cwd: real };
     const groupOk = (st.mode & 0o020) === 0 || (uid !== undefined && st.gid === gid && gid === uid);
     if (st.isDirectory() && (uid === undefined || st.uid === uid) && (st.mode & 0o002) === 0 && groupOk) return { ...rec, cwd: real };
   } catch { /* gone */ }
   return { ...rec, cwd: null, cwdRefused: rec.cwd };
+}
+
+/**
+ * The folders the person trusts though others may write to them, from
+ * `~/.config/herdr-revive/trusted-folders`: one absolute path per line, `#`
+ * for a comment. A session there resumes in it like in a folder of their own,
+ * and so loads whatever is in it (a CLAUDE.md, a .claude/settings.json) with
+ * nobody watching: that is the person's choice to make, per folder, so only
+ * the exact folders named pass, never the folders under them. The list
+ * counts only while it is theirs alone: a file another user owns or can write
+ * is ignored. REVIVE_TRUSTED: another file, for tests.
+ */
+const trustedFile = () => process.env.REVIVE_TRUSTED || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "herdr-revive", "trusted-folders");
+
+export function trustedFolders(file = trustedFile()) {
+  try {
+    const st = statSync(file);
+    if (!IS_WIN && ((st.mode & 0o022) || (typeof process.getuid === "function" && st.uid !== process.getuid()))) return [];
+    const out = [];
+    for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+      const path = line.replace(/#.*/, "").trim();
+      if (!path || !isAbsolute(path)) continue;
+      try { out.push(realpathSync(path)); } catch { /* not there now */ }
+    }
+    return out;
+  } catch { return []; }
 }
 
 /**

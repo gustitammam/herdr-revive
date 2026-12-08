@@ -17,5 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 if (!process.env.REVIVE_TEST_KEY_SET) {
   process.env.REVIVE_KEY = join(mkdtempSync(join(tmpdir(), "revive-key-")), "key");
+  // Nor the person's trusted folders: none, unless a test names its own list.
+  process.env.REVIVE_TRUSTED = join(tmpdir(), "revive-no-trusted-folders");
   process.env.REVIVE_TEST_KEY_SET = "1";
 }
