@@ -1,6 +1,23 @@
 # ↻ Revive
 
-[![CI](https://github.com/dmazlum/herdr-revive/actions/workflows/ci.yml/badge.svg)](https://github.com/dmazlum/herdr-revive/actions/workflows/ci.yml)
+> **This is a fork of [dmazlum/herdr-revive](https://github.com/dmazlum/herdr-revive)** that adds:
+>
+> - **Other machines.** Terminals on a machine the app reaches over SSH (`box/t3`) are
+>   remembered and resumed too. The dialog runs the engine on that machine through the
+>   app's `exec({ on })`. **Set up on box** copies the engine to
+>   `~/.local/share/herdr-revive` there and runs its install, once, with your click. After
+>   that the dialog keeps that copy the same as its own.
+> - **fish.** A file in fish's `conf.d` resumes at the first prompt, after `config.fish` has
+>   set `PATH`. `install` picks the account's own shell (its passwd entry), which is the one
+>   herdr-core starts.
+> - **Signed records.** The engine signs each record with a key only you can read
+>   (`~/.local/state/herdr-revive/key`, mode 600). A signed record comes back after a reboot
+>   with every flag it ran with, `--dangerously-skip-permissions` included. A label written
+>   by anything else through herdr-core has no valid signature, and its bypass flags are
+>   still left out. This doesn't stop an agent that can already run any command as you
+>   without asking: it can read the key, but it could also change your agent settings.
+
+[![CI](https://github.com/gustitammam/herdr-revive/actions/workflows/ci.yml/badge.svg)](https://github.com/gustitammam/herdr-revive/actions/workflows/ci.yml)
 
 **Reboot all you like. Your agents come back.**
 
@@ -170,12 +187,12 @@ write access to the folder.
 
 ## Install
 
-In Herdr, ask your agent to add `github.com/dmazlum/herdr-revive`: it reads
+In Herdr, ask your agent to add `github.com/gustitammam/herdr-revive`: it reads
 [`RECIPE.md`](RECIPE.md) and every file, copies `mods/revive`, merges
 [`keys.json`](keys.json), checks the mod and runs the install step. Or by hand:
 
 ```sh
-git clone https://github.com/dmazlum/herdr-revive
+git clone https://github.com/gustitammam/herdr-revive
 cp -R herdr-revive/mods/revive ~/.config/herdr-app/mods/
 herdr-app check ~/.config/herdr-app/mods/revive
 node ~/.config/herdr-app/mods/revive/revive.mjs install
@@ -184,7 +201,7 @@ node ~/.config/herdr-app/mods/revive/revive.mjs install
 On Windows, in PowerShell:
 
 ```powershell
-git clone https://github.com/dmazlum/herdr-revive
+git clone https://github.com/gustitammam/herdr-revive
 Copy-Item -Recurse herdr-revive\mods\revive ~\.config\herdr-app\mods\
 herdr-app check ~\.config\herdr-app\mods\revive
 node ~\.config\herdr-app\mods\revive\revive.mjs install
@@ -293,7 +310,7 @@ API for the latest release (no token, nothing about you or your sessions). When 
 one is out, a card at the top says so, links to **What changed**, and gives you the
 prompt to hand your agent:
 
-> Update the Revive mod from github.com/dmazlum/herdr-revive to its latest release
+> Update the Revive mod from github.com/gustitammam/herdr-revive to its latest release
 
 **Copy prompt** puts it on your clipboard. The agent follows
 [RECIPE.md](RECIPE.md#updating-it-for-the-agent-doing-it): it replaces the installed
@@ -305,7 +322,7 @@ checking** turns the check off for good, as does `CHECK = false` in
 
 The version you have is `"version"` in `~/.config/herdr-app/mods/revive/mod.json`. You
 can also watch the repo for releases (on GitHub: **Watch → Custom → Releases**). Each
-[release](https://github.com/dmazlum/herdr-revive/releases) says what changed and whether
+[release](https://github.com/gustitammam/herdr-revive/releases) says what changed and whether
 `keys.json` did.
 
 To update without an agent, replace the folder yourself. If the mod was renamed when it
@@ -366,7 +383,7 @@ REVIVE_DEBUG=1 zsh               # say why a shell did or didn't resume
 
 ### General
 
-- Local only. Terminals on another machine are not remembered yet.
+- Other machines need node on their PATH for `hc exec` (the login environment herdr-core captures), and are set up from the dialog one at a time.
 - Sessions started before Revive was installed have no record. The dialog still finds a
   running one from the files its agent writes (Claude Code: `sessions/<pid>.json`; Droid:
   the newest `~/.factory/sessions/<folder, dashed>/<id>.jsonl` written since it started;

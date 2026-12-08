@@ -12,7 +12,8 @@ import { run, theme, focused, home, props, closeOverlay, notify, shared, setShar
 import * as herdr from "herdr";
 import { AGENTS, canFork, canRestore, command, shortId, ago, unresumable, needsCommand, cameBack } from "./lib/core.js";
 import { updater, VERSION, PROMPT, RELEASES } from "./lib/update.js";
-import { engineRunner, onWindows as runtimeWindows } from "./lib/runtime.js";
+import { engineRunner, engineFiles, copyEngine, onWindows as runtimeWindows } from "./lib/runtime.js";
+import { splitAddress, qualifyEntries, REMOTE_DIR } from "./lib/remote.js";
 
 /**
  * Whether `herdr-app check` is loading the dialog: `init()` runs for real
@@ -94,6 +95,20 @@ const NOT_RECORDED = "Not recorded when it started (before Revive was installed,
 const NO_MESSAGE_UNRECORDED = "This session has no message yet, so there is nothing to fork or remember. Send it one first.";
 
 const engine = engineRunner(herdr);
+const ownFiles = engineFiles(herdr);
+
+/**
+ * The other machines whose terminals the app shows, by name: Revive runs its
+ * engine on each (lib/remote.js). Short-lived sandboxes (`temporary`) and
+ * machines this connection can't reach are left out. A Herdr without
+ * `machines()` has none.
+ */
+function otherMachines() {
+  try {
+    return (typeof herdr.machines === "function" ? herdr.machines() ?? [] : [])
+      .filter((m) => m?.name && !m.temporary && m.layout !== "unavailable").map((m) => m.name);
+  } catch { return []; }
+}
 
 // ── pieces ──────────────────────────────────────────────────────────────────
 
@@ -178,6 +193,11 @@ export default class Revive extends View {
     this.note = null;
     this.busy = false;
     this.programs = {};
+    // Per other machine: { state: "ok" | "missing" | "error", setup, sync, error }.
+    this.remote = {};
+    this.syncing = new Set();
+    // A copy that failed isn't tried again for that machine until the dialog opens again.
+    this.syncFailed = new Set();
     this.focus = focused()?.terminal ?? null;
     this.handle = cx.focus_handle();
     this.handle.focus();
@@ -233,25 +253,104 @@ export default class Revive extends View {
     if (this.fetching) { this.again = true; return; }
     this.fetching = true;
     this.again = false;
+    const wantSetup = this.wantSetup || !this.setup;
+    this.wantSetup = false;
     cx.spawn(async (cx) => {
-      const args = ["list"];
-      if (this.focus && !this.focus.includes("/")) args.push("--focus", this.focus);
-      if (this.wantSetup || !this.setup) { args.push("--setup"); this.wantSetup = false; }
-      const r = await engine(args);
+      const machines = otherMachines();
+      const [mine, ...theirs] = await Promise.all([
+        this.listOn(null, wantSetup),
+        ...machines.map((m) => this.listOn(m, wantSetup || !this.remote[m]?.setup)),
+      ]);
       this.fetching = false;
       this.loading = false;
-      let failure = r.ok ? null : r.error;
-      if (r.ok) {
+      let failure = mine.r.ok ? null : mine.r.error;
+      let entries = [];
+      if (mine.r.ok) {
         try {
-          const data = JSON.parse(r.out);
-          this.entries = data.entries ?? [];
+          const data = JSON.parse(mine.r.out);
+          entries = data.entries ?? [];
           if (data.setup) this.setup = data.setup;
         } catch { failure = "revive.mjs answered something that isn't JSON."; }
       }
       if (failure) this.note = { level: "error", text: failure, from: "list" };
       else if (this.note?.from === "list") this.note = null;
+      const stamp = await this.stamp();
+      const seen = {};
+      for (const { machine, r } of theirs) {
+        const before = this.remote[machine] ?? {};
+        if (r.ok) {
+          try {
+            const data = JSON.parse(r.out);
+            entries = entries.concat(qualifyEntries(machine, data.entries ?? []));
+            seen[machine] = { state: "ok", setup: data.setup ?? before.setup ?? null, sync: data.sync ?? null };
+            // Its copy isn't this mod's: replace it (and re-run install, as an update does).
+            if (stamp && data.sync !== stamp) this.syncTo(machine, cx);
+          } catch { seen[machine] = { state: "error", error: `Revive on ${machine} answered something that isn't JSON.` }; }
+        } else seen[machine] = r.missing ? { state: "missing" } : { state: "error", error: r.error };
+      }
+      this.remote = seen;
+      this.entries = entries;
       cx.notify();
       if (this.again) this.load(cx);
+    });
+  }
+
+  /** One machine's list (`null`: this computer), with the focused terminal when it is there. */
+  async listOn(machine, setup) {
+    const args = ["list"];
+    const f = splitAddress(this.focus);
+    if (this.focus && f.machine === machine) args.push("--focus", f.id);
+    if (setup) args.push("--setup");
+    return { machine, r: await engine(args, { machine }) };
+  }
+
+  /** The fingerprint of this mod's engine files, or null when they can't be read. */
+  async stamp() {
+    try { return (await ownFiles()).stamp; } catch { return null; }
+  }
+
+  /** The engine on the machine of `address`, with that machine's own terminal id in place of the address. */
+  at(address, cmd, ...rest) {
+    const { machine, id } = splitAddress(address);
+    return engine([cmd, id, ...rest], { machine });
+  }
+
+  /**
+   * Replaces the engine on `machine` with this mod's, quietly: it is Revive's
+   * own folder there, already set up once. Then install runs there as it does
+   * after an update, so the shell block and hooks match the new engine.
+   */
+  syncTo(machine, cx) {
+    if (this.syncing.has(machine) || this.syncFailed.has(machine)) return;
+    this.syncing.add(machine);
+    cx.spawn(async (cx) => {
+      try {
+        const copied = await copyEngine(herdr, machine, await ownFiles());
+        if (!copied.ok) { this.syncFailed.add(machine); this.note = { level: "error", text: copied.error }; return; }
+        const installed = Object.values(this.remote[machine]?.setup?.shell ?? {}).some(Boolean);
+        if (installed) await engine(["install"], { machine });
+      } catch (e) { this.syncFailed.add(machine); this.note = { level: "error", text: `Couldn't update Revive on ${machine}: ${e}` }; }
+      finally { this.syncing.delete(machine); }
+      this.load(cx, { setup: true });
+    });
+  }
+
+  /** Sets Revive up on another machine: copies the engine there, then runs its install. */
+  setUp(machine, cx) {
+    if (this.busy) return;
+    this.busy = true;
+    this.note = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let r;
+      try {
+        r = await copyEngine(herdr, machine, await ownFiles());
+        if (r.ok) r = await engine(["install"], { machine, timeout: 120_000 });
+      } catch (e) { r = { ok: false, error: `Couldn't set up Revive on ${machine}: ${e}` }; }
+      this.busy = false;
+      this.note = r.ok ? { level: "info", text: r.out.trim() } : { level: "error", text: r.error };
+      if (r.ok) notify({ title: "Revive", body: `Set up on ${machine}. New agent sessions there are remembered from now on.`, level: "success" });
+      this.load(cx, { setup: true });
     });
   }
 
@@ -273,7 +372,7 @@ export default class Revive extends View {
     this.note = null;
     cx.notify();
     cx.spawn(async (cx) => {
-      const r = await engine(["resume", entry.address]);
+      const r = await this.at(entry.address, "resume");
       this.busy = false;
       if (!r.ok) { this.note = { level: "error", text: r.error }; cx.notify(); return; }
       this.close();
@@ -292,7 +391,7 @@ export default class Revive extends View {
     this.note = null;
     cx.notify();
     cx.spawn(async (cx) => {
-      const r = await engine(["adopt", entry.address]);
+      const r = await this.at(entry.address, "adopt");
       this.busy = false;
       if (!r.ok) this.note = { level: "error", text: r.error };
       this.load(cx);
@@ -302,7 +401,7 @@ export default class Revive extends View {
   setAuto(entry, on, cx) {
     this.note = null;
     cx.spawn(async (cx) => {
-      const r = await engine(["auto", entry.address, on ? "on" : "off"]);
+      const r = await this.at(entry.address, "auto", on ? "on" : "off");
       if (!r.ok) this.note = { level: "error", text: r.error };
       this.load(cx);
     });
@@ -312,14 +411,15 @@ export default class Revive extends View {
   setRestore(entry, on, cx) {
     this.note = null;
     cx.spawn(async (cx) => {
-      const r = await engine(["restore", entry.address, on ? "on" : "off"]);
+      const r = await this.at(entry.address, "restore", on ? "on" : "off");
       if (!r.ok) this.note = { level: "error", text: r.error };
       else if (on) this.note = { level: "info", text: "omp will go on with its unfinished turn when this session comes back, and may run its tools again." };
       this.load(cx);
     });
   }
 
-  install(cx) {
+  install(cx, machine = null) {
+    if (machine) { this.setUp(machine, cx); return; }
     if (this.busy) return;
     this.busy = true;
     cx.notify();
@@ -419,7 +519,11 @@ export default class Revive extends View {
 
   focusedCard(t) {
     const entry = this.current();
-    if (this.focus?.includes("/")) return this.emptyCard(t, "The focused terminal is on another machine", "Revive works on this computer for now.");
+    const { machine } = splitAddress(this.focus);
+    const there = machine ? this.remote[machine] : null;
+    if (machine && !there) return this.loading ? this.emptyCard(t, "Looking…", null) : this.emptyCard(t, `${machine} can't be reached`, "Revive asks again in a moment.");
+    if (there?.state === "missing") return this.setupCard(t, machine);
+    if (there?.state === "error") return this.emptyCard(t, `Revive on ${machine} didn't answer`, there.error);
     if (!entry?.rec && AGENTS[entry?.live]) return this.unrecordedCard(t, entry);
     if (!entry?.rec) {
       return this.loading ? this.emptyCard(t, "Looking…", null)
@@ -433,7 +537,7 @@ export default class Revive extends View {
     const empty = running && (entry.forkable === false || Boolean(blocked));
     // Resume by hand that the engine would refuse: why, and what to run instead.
     const stuck = NEEDS_YOU.has(state) ? unresumable(rec) : null;
-    const byHand = stuck?.needs ? needsCommand(rec, { dialect: onWindows() ? "pwsh" : "posix" }) : null;
+    const byHand = stuck?.needs ? needsCommand(rec, { dialect: entry.dialect ?? (onWindows() ? "pwsh" : "posix") }) : null;
     // Not recorded when it started, and a session the engine can find for
     // sure (Claude Code, Codex): Remember records it. No message yet: nothing to remember.
     const remembers = Boolean(entry.unrecorded) && entry.rememberable != null;
@@ -479,6 +583,23 @@ export default class Revive extends View {
   }
 
   /**
+   * The focused terminal is on a machine Revive isn't set up on. Set up copies
+   * the engine there and runs its install, which changes that machine's agent
+   * settings and shell startup file: said before the click.
+   */
+  setupCard(t, machine) {
+    return v_flex().gap(12).p(16).rounded(12).bg(t.raised).border_1().border_color(t.border)
+      .child(h_flex().gap(12).items_start()
+        .child(div().size(38).flex_none().rounded(10).bg(alpha(t.accent, "1f")).flex().items_center().justify_center()
+          .child(icon("download", 18, t.accent)))
+        .child(v_flex().flex_1().min_w(0).gap(4)
+          .child(div().text_size(14).font_semibold().text_color(t.foreground).child(`Revive isn't set up on ${machine}`))
+          .child(hint(t, `Set up copies Revive's engine to ~/${REMOTE_DIR} on ${machine}, adds its hooks to the agents' settings there (Claude Code's ~/.claude/settings.json and the others it finds), its block to the shell's startup file, and a signing key only you can read. Each changed file keeps a .revive-backup of your original.`))))
+      .child(h_flex().gap(8)
+        .child(button(t, "setup-remote", this.busy ? "Setting up…" : `Set up on ${machine}`, (_e, cx) => this.setUp(machine, cx), { kind: "solid", disabled: this.busy })));
+  }
+
+  /**
    * An agent running in the focused terminal that Revive has no record of. A
    * Codex or Copilot CLI session is recorded at its first message. A Codex one
    * is never recorded while Codex's shared background server runs it: that
@@ -520,7 +641,7 @@ export default class Revive extends View {
           .child(div().text_size(13).font_medium().text_color(t.foreground).child(agent?.name ?? rec.agent))
           .child(div().text_size(10.5).font_family(MONO).text_color(t.dim).child(shortId(rec.session))))
         .child(div().truncate().text_size(11.5).text_color(t.dim)
-          .child([entry.where ?? entry.address, rec.resumed ? `resumed ${ago(rec.resumed)}` : null].filter(Boolean).join(" · "))))
+          .child([entry.machine, entry.where ?? entry.address, rec.resumed ? `resumed ${ago(rec.resumed)}` : null].filter(Boolean).join(" · "))))
       .child(status(t, state))
       .when(!entry.unrecorded && canRestore(rec.agent), (el) => el.child(h_flex().flex_none().gap(8).items_center()
         .child(div().text_size(11.5).text_color(t.dim).child("Continue"))
@@ -560,7 +681,9 @@ export default class Revive extends View {
    * Keys on the right, unless there's nothing they could act on (`showKeys`).
    */
   footer(t, showKeys = true) {
-    const s = this.setup;
+    // The focused terminal's machine: this computer's setup, or that machine's.
+    const { machine } = splitAddress(this.focus);
+    const s = machine ? this.remote[machine]?.setup ?? null : this.setup;
     const keys = h_flex().flex_none().gap(10).items_center().text_size(11).text_color(t.dim)
       .child(h_flex().gap(4).items_center().child(kbd(t, "↵")).child("resume"))
       .child(h_flex().gap(4).items_center().child(kbd(t, "F")).child("fork"))
@@ -579,7 +702,7 @@ export default class Revive extends View {
         .child(h_flex().flex_1().min_w(0).gap(6).items_center()
           .child(icon("check", 13, t.ansi2))
           .child(div().truncate().text_size(11.5).text_color(t.muted)
-            .child(`Ready: ${[...agents.map((k) => AGENTS[k].name), ...shells].join(", ")}`)))
+            .child(`Ready${machine ? ` on ${machine}` : ""}: ${[...agents.map((k) => AGENTS[k].name), ...shells, ...(s.signing ? ["signed"] : [])].join(", ")}`)))
         .when(showKeys, (el) => el.child(keys));
     }
     return bar(h_flex()).py(12).border_color(alpha(t.ansi3, "40")).bg(alpha(t.ansi3, "12"))
@@ -587,7 +710,7 @@ export default class Revive extends View {
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(div().text_size(12).font_medium().text_color(t.foreground).child("Setup isn't complete"))
         .child(div().truncate().text_size(11.5).text_color(t.muted).child(missing.join(" · "))))
-      .child(button(t, "install", this.busy ? "Installing…" : "Install", (_e, cx) => this.install(cx), { kind: "solid", small: true, disabled: this.busy }));
+      .child(button(t, "install", this.busy ? "Installing…" : machine ? `Install on ${machine}` : "Install", (_e, cx) => this.install(cx, machine), { kind: "solid", small: true, disabled: this.busy }));
   }
 
   render(cx) {

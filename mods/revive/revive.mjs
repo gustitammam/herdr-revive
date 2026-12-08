@@ -39,6 +39,7 @@ import {
   resumeScriptPwsh, notResumingLine, dialectFor, fishQuote, resumeScriptFish, parseWinProcesses, psQuote, canRestore,
 } from "./lib/core.js";
 import { agentDirs, claudeProject, claudeStartFolder, findSession } from "./lib/sessions.js";
+import { SYNC_FILE } from "./lib/remote.js";
 import { defaultSocket, exitRecorded } from "./lib/extension.js";
 import { VERSION } from "./lib/update.js";
 
@@ -736,12 +737,17 @@ function describe(t, since, focus, fgSince = null, procs = null) {
 
 async function list(args) {
   const focus = args.includes("--focus") ? args[args.indexOf("--focus") + 1] : null;
-  const terminals = await listTerminals();
+  // This machine's terminals only: another machine's (`box/t3`, which `hc ls`
+  // lists too) have their processes and their engine there, and the dialog
+  // asks that one (lib/remote.js).
+  const terminals = (await listTerminals()).filter((t) => !String(t.address).includes("/"));
   const pids = terminals.flatMap((t) => [t.pid, t.foreground?.pid]).filter(Boolean);
   const procs = pids.length ? await processes([...new Set(pids)]) : new Map();
   primeOwners(terminals);
   const since = (pid) => (pid ? procs.get(pid)?.since ?? null : null);
-  const entries = terminals.map((t) => describe(t, since(t.pid), focus, since(t.foreground?.pid), procs)).filter((e) => e.rec || e.address === focus);
+  // `dialect`: the shell a command shown to copy is written for (the terminal's own program).
+  const entries = terminals.map((t) => ({ ...describe(t, since(t.pid), focus, since(t.foreground?.pid), procs), dialect: dialectFor(t.argv ?? []) }))
+    .filter((e) => e.rec || e.address === focus);
   // As adopt decides: a session found in two terminals, or already on record
   // in another, can't be remembered from either.
   const taken = new Set(entries.filter((e) => e.rec && !e.unrecorded).map((e) => e.rec.session));
@@ -754,7 +760,9 @@ async function list(args) {
     if (why) { e.rememberable = false; e.rememberWhy = why; }
   }
   // The setup only changes on install; the dialog asks for it when it opens and after.
-  const out = { entries };
+  // `sync`: the fingerprint of the files this engine was copied from, when the
+  // dialog copied it to this machine; the dialog copies it again when it differs.
+  const out = { entries, sync: readText(join(dirname(ENGINE), SYNC_FILE)).trim() || null };
   if (args.includes("--setup")) out.setup = doctorReport();
   process.stdout.write(JSON.stringify(out) + "\n");
 }

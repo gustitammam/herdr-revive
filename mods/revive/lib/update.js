@@ -9,9 +9,10 @@
 // the tests can run it under node.
 
 /** The installed version: the same as mod.json and package.json (test/version.test.js). */
-export const VERSION = "0.14.4";
+export const VERSION = "0.15.0";
 const CHECK = true;
-export const REPO = "dmazlum/herdr-revive";
+// This fork (remote machines, fish, signed records): its own releases, never upstream's over it.
+export const REPO = "gustitammam/herdr-revive";
 export const RELEASES = `https://github.com/${REPO}/releases`;
 export const PROMPT = `Update the Revive mod from github.com/${REPO} to its latest release`;
 const KEY = "revive.update";

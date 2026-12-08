@@ -49,14 +49,14 @@ real reboot yet.
 
 ## Updating it (for the agent doing it)
 
-The dialog offers *Update the Revive mod from github.com/dmazlum/herdr-revive to its
+The dialog offers *Update the Revive mod from github.com/gustitammam/herdr-revive to its
 latest release* when a newer release is out. To do it:
 
 1. Find the installed copy: the folder under `~/.config/herdr-app/mods/` whose `mod.json`
    has `"title": "Revive"` (normally `revive`; a different name if it was renamed because
    of a clash, and then keep that name). Its `"version"` is the one installed.
 2. Take the latest release's tag from
-   `https://github.com/dmazlum/herdr-revive/releases/latest`, read its notes and every
+   `https://github.com/gustitammam/herdr-revive/releases/latest`, read its notes and every
    file of `mods/revive` at that tag.
 3. Replace the installed folder with that `mods/revive`, in place: delete it and copy
    the new one under the same name. Don't add the mod again: an agent never overwrites a
@@ -128,8 +128,12 @@ latest release* when a newer release is out. To do it:
       while its shared background server runs it (`daemon_auto_start`).
       Without an agent: a dashed `border` card with a terminal icon, *No agent in this
       terminal* and *Start one here and Revive remembers it from its first message.*
-      (*Looking…* until the first list). On another machine: the same card, *The focused
-      terminal is on another machine* and *Revive works on this computer for now.*
+      (*Looking…* until the first list). On another machine (`box/t3`): that
+      machine's engine answers, through `exec({ on })`. Not set up there yet: a card
+      *Revive isn't set up on box*, what Set up changes there, and **Set up on box**
+      (copies `ENGINE_FILES` to `~/.local/share/herdr-revive`, then runs `install` there).
+      A copy whose `sync` stamp isn't this mod's fingerprint is replaced quietly, and
+      `install` runs there again, as after an update.
     - **NEEDS YOU**, with a count in an `ansi3` pill: other terminals whose session is
       lost, interrupted or failed. Each row (54px, 10px radius, `raised` with a
       `border`, `hover` on hover, 4px apart): the agent's tile (30px), its name (13px
@@ -573,7 +577,7 @@ Not checked yet: a real reboot with a Muse session open.
 ## Update check
 
 - Only the dialog checks, when it opens, and at most once a day: one GET to
-  `https://api.github.com/repos/dmazlum/herdr-revive/releases/latest`, with no token and
+  `https://api.github.com/repos/gustitammam/herdr-revive/releases/latest`, with no token and
   nothing about the person, their sessions or their folders. The engine and the hooks
   never touch the network.
 - The result is kept in Herdr's shared state under `revive.update` (`checked`, `latest:
@@ -589,7 +593,7 @@ Not checked yet: a real reboot with a Muse session open.
   failed request or no network offers nothing and is tried again an hour later. A saved
   check time in the future (a clock that was wrong) counts as long ago.
 - **What changed** opens the release's page only if it is on
-  `https://github.com/dmazlum/herdr-revive/`; otherwise the releases page.
+  `https://github.com/gustitammam/herdr-revive/`; otherwise the releases page.
 - **Later** hides that release until a newer one; **Stop checking** sets `off` for
   good. `CHECK = false` in `lib/update.js` turns it off before it ever asks (an update
   puts it back).
