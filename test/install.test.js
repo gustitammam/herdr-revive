@@ -7,6 +7,10 @@ import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { withHooks, hasHooks, withShellBlock, shellBlock, withCursorHooks, hasCursorHooks, withCopilotHooks, hasCopilotHooks, withAgyHooks, hasAgyHooks, engineWord } from "../mods/revive/revive.mjs";
 import { POSIX_HARNESS } from "./helpers/platform.js";
 
+// Tests never install into the account shell or the real config folder: only the shell a test names.
+process.env.REVIVE_ACCOUNT_SHELL = "";
+delete process.env.XDG_CONFIG_HOME;
+
 const ENGINE = resolve("mods/revive/revive.mjs");
 const theirs = { type: "command", command: "~/bin/notify.sh" };
 // The test runner's own pi folder must not be installed into.

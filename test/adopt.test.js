@@ -13,6 +13,10 @@ import { join, resolve } from "node:path";
 import { readRecord, resumeLine } from "../mods/revive/lib/core.js";
 import { POSIX_HARNESS, WINDOWS } from "./helpers/platform.js";
 
+// Tests never install into the account shell or the real config folder: only the shell a test names.
+process.env.REVIVE_ACCOUNT_SHELL = "";
+delete process.env.XDG_CONFIG_HOME;
+
 const ENGINE = resolve("mods/revive/revive.mjs");
 const A = "0c8b28eb-1111-4222-8333-444455556666";
 const B = "1d9c39fc-2222-4333-8444-555566667777";

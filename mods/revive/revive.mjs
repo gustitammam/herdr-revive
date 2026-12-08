@@ -28,14 +28,14 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync, copyFileSync, mkdirSync, renameSync, realpathSync, readlinkSync, rmSync, statSync, lstatSync, symlinkSync, chmodSync } from "node:fs";
 import { createConnection } from "node:net";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
   AGENTS, agentKey, carriedFlags, safeFlags, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs,
   stateOf, shouldResume, ownShell, promptShell, coreResumeShell, idleWrappedShell, resumeScript, resumeLine, shQuote, shJoin, validId, needsOf, shortId, needsHint, unresumable,
-  isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore,
+  resumeScriptPwsh, notResumingLine, dialectFor, fishQuote, resumeScriptFish, parseWinProcesses, psQuote, canRestore,
 } from "./lib/core.js";
 import { agentDirs, claudeProject, claudeStartFolder, findSession } from "./lib/sessions.js";
 import { defaultSocket, exitRecorded } from "./lib/extension.js";
@@ -550,8 +550,9 @@ async function check(args) {
   const t = process.env.HC_TERMINAL_ID;
   if (!t) return;
   const shellPid = Number(args[args.indexOf("--shell") + 1]);
-  // Which shell reads what this prints: POSIX sh (zsh, bash) or PowerShell's block.
-  const dialect = args.includes("--dialect") && args[args.indexOf("--dialect") + 1] === "pwsh" ? "pwsh" : "posix";
+  // Which shell reads what this prints: POSIX sh (zsh, bash), fish's conf.d file or PowerShell's block.
+  const asked = args.includes("--dialect") ? args[args.indexOf("--dialect") + 1] : null;
+  const dialect = ["pwsh", "fish"].includes(asked) ? asked : "posix";
   const terminal = await getTerminal(t);
   const rec = loadRecord(terminal.labels, terminal.address || t);
   const debug = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive: ${why}\n`); };
@@ -586,7 +587,8 @@ async function check(args) {
   if (!hasTranscript(rec)) { debug("the session has no transcript; forgot it"); await label(t, clearArgs()); return; }
   // Mark it first: a second shell started from this one must not resume it again.
   await label(t, resumedArgs({ pid, since }));
-  process.stdout.write((dialect === "pwsh" ? resumeScriptPwsh(rec, ENGINE) : resumeScript(rec, ENGINE)) + "\n");
+  const script = { pwsh: resumeScriptPwsh, fish: resumeScriptFish }[dialect] ?? resumeScript;
+  process.stdout.write(script(rec, ENGINE) + "\n");
 }
 
 async function failed() {
@@ -725,8 +727,8 @@ async function resume(args) {
     // An unrelated shell or any other foreground program is still busy.
     if (!idleWrappedShell(await processes(), fg, terminal.pid)) throw new Error(`${t} is busy with ${fg.argv?.[0] ?? "another program"}. Quit it first.`);
   }
-  // Typed into the shell in front: PowerShell's own syntax there (Windows), else POSIX sh.
-  const dialect = isPowerShell(fg?.argv ?? terminal.argv ?? []) ? "pwsh" : "posix";
+  // Typed into the shell in front: PowerShell's own syntax there (Windows), fish's, else POSIX sh.
+  const dialect = dialectFor(fg?.argv ?? terminal.argv ?? []);
   const line = resumeLine(rec, { dialect });
   if (!line) throw new Error(`Can't build a resume command for ${t}.`);
   // Not sent without its folder (the agent would start elsewhere, with its
@@ -1151,13 +1153,19 @@ export function psProfile(kind) {
   } catch { psProfiles[kind] = null; /* that PowerShell isn't installed */ }
   return psProfiles[kind];
 }
-/** zsh and bash, or on Windows the two PowerShells. A shell whose file can't be found has none. */
+/**
+ * fish reads every file in its conf.d folder as it starts, interactive or not,
+ * before config.fish: Revive's block gets a file of its own there, and the
+ * file checks that the shell is interactive itself.
+ */
+const fishRc = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "fish", "conf.d", "herdr-revive.fish");
+/** zsh, bash and fish, or on Windows the two PowerShells. A shell whose file can't be found has none. */
 const RC = IS_WIN
   ? { pwsh: () => psProfile("pwsh"), powershell: () => psProfile("powershell") }
-  : { zsh: () => join(zshDir(), ".zshrc"), bash: () => bashRc() };
+  : { zsh: () => join(zshDir(), ".zshrc"), bash: () => bashRc(), fish: () => fishRc() };
 const PS_KINDS = ["pwsh", "powershell"];
 // Every file a block may be in, for uninstall.
-const ALL_RC = () => (IS_WIN ? PS_KINDS.map((k) => RC[k]()).filter(Boolean) : [RC.zsh(), ...BASH_LOGIN.map((f) => join(homedir(), f)), join(homedir(), ".bashrc")]);
+const ALL_RC = () => (IS_WIN ? PS_KINDS.map((k) => RC[k]()).filter(Boolean) : [RC.zsh(), ...BASH_LOGIN.map((f) => join(homedir(), f)), join(homedir(), ".bashrc"), RC.fish()]);
 const BEGIN = "# >>> herdr-revive >>>";
 const END = "# <<< herdr-revive <<<";
 const EVENTS = ["SessionStart", "SessionEnd"];
@@ -1200,6 +1208,47 @@ export function shellBlock(engine = ENGINE) {
     // Shells started from this one know it ran here (see ownShell).
     `  REVIVE_SHELL=$$; export REVIVE_SHELL`,
     `fi`,
+    END,
+  ].join("\n");
+}
+
+/**
+ * shellBlock for fish (3.1 and later), in a file of its own in fish's conf.d.
+ * fish reads conf.d before config.fish, where PATH (to `hc`, `node`) is often
+ * set, so the block waits for the first prompt (`fish_prompt`): by then every
+ * file has run and the terminal is the shell's. The same steps as the POSIX
+ * block then: only in an interactive shell in a herdr terminal, two cheap
+ * tests before starting node, and `check`, whose output is fish
+ * (resumeScriptFish). fish has no `$PPID`: ps gives it.
+ */
+export function fishBlock(engine = ENGINE) {
+  const q = fishQuote(engine);
+  return [
+    BEGIN,
+    "# Resume the coding agent a herdr terminal lost to a restart or reboot.",
+    "# REVIVE_DEBUG=1 says why it did or didn't.",
+    'if status is-interactive; and test -n "$HC_TERMINAL_ID"',
+    "    function __revive_run --on-event fish_prompt",
+    "        functions -e __revive_run",
+    `        test -f ${q}; and command -q node; or return`,
+    "        set -l __revive_hc hc",
+    '        set -q REVIVE_HC; and test -n "$REVIVE_HC"; and set __revive_hc $REVIVE_HC',
+    "        set -l __revive_j ($__revive_hc get $HC_TERMINAL_ID --json 2>/dev/null | string collect)",
+    "        set -l __revive",
+    "        if not string match -q '*\"revive.session\"*' -- \"$__revive_j\"",
+    '            set -q REVIVE_DEBUG; and echo "revive: nothing remembered on $HC_TERMINAL_ID" >&2',
+    '        else if test -n "$REVIVE_SHELL"; and test "$REVIVE_SHELL" = (ps -o ppid= -p $fish_pid 2>/dev/null | string trim)',
+    "            set -q REVIVE_DEBUG; and echo \"revive: a shell started inside the terminal's own shell\" >&2",
+    "        else",
+    "            set -l __revive_err /dev/null",
+    "            set -q REVIVE_DEBUG; and set __revive_err /dev/stderr",
+    `            set __revive (node ${q} check --shell $fish_pid --dialect fish 2>$__revive_err | string collect)`,
+    "        end",
+    // Shells started from this one know it ran here (see ownShell).
+    "        set -gx REVIVE_SHELL $fish_pid",
+    '        test -n "$__revive"; and eval $__revive',
+    "    end",
+    "end",
     END,
   ].join("\n");
 }
@@ -1366,12 +1415,16 @@ export function withAgyHooks(doc, { remove = false } = {}) {
 }
 export const hasAgyHooks = (doc) => AGY_EVENTS.every((e) => (doc?.[AGY_GROUP]?.[e] ?? []).some(isOurs));
 
-/** `kind`: the shell whose file it is; PowerShell's get pwshBlock, zsh's and bash's shellBlock. */
+/** `kind`: the shell whose file it is; PowerShell's get pwshBlock, fish's fishBlock, zsh's and bash's shellBlock. */
 export function withShellBlock(text, { remove = false, kind = null } = {}) {
   if (remove && !text.includes(BEGIN)) return text;
   const pattern = new RegExp(`\\r?\\n?${BEGIN}[\\s\\S]*?${END}\\r?\\n?`, "g");
   const stripped = text.replace(pattern, "\n").replace(/\n{3,}$/, "\n\n");
   if (remove) return stripped;
+  if (kind === "fish") {
+    const body = stripped.replace(/\n*$/, "");
+    return `${body}${body ? "\n\n" : ""}${fishBlock()}\n`;
+  }
   if (!PS_KINDS.includes(kind)) return `${stripped.replace(/\n*$/, "")}\n\n${shellBlock()}\n`;
   const body = stripped.replace(/[\r\n]*$/, "");
   return `${body}${body ? "\n\n" : ""}${pwshBlock()}\n`;
@@ -1424,13 +1477,22 @@ function save(path, text) {
 
 const readText = (path) => (existsSync(path) ? readFileSync(path, "utf8") : "");
 
+// REVIVE_ACCOUNT_SHELL: another account shell, for tests.
+const accountShell = () => { if (process.env.REVIVE_ACCOUNT_SHELL !== undefined) return process.env.REVIVE_ACCOUNT_SHELL; try { return userInfo().shell ?? null; } catch { return null; } };
+
 function shells(args) {
   const picked = Object.keys(RC).filter((s) => args.includes(`--${s}`));
   if (picked.length) return picked;
   // Windows: the PowerShell herdr-core starts, pwsh 7 when it is installed.
   if (IS_WIN) return [psProfile("pwsh") ? "pwsh" : "powershell"];
-  const login = (process.env.SHELL ?? "").split("/").pop();
-  return [RC[login] ? login : "zsh"];
+  // The shell herdr-core starts is the account's own (its passwd entry), which
+  // $SHELL may not be: an app or a login started under another one.
+  const found = [];
+  for (const path of [process.env.SHELL, accountShell()]) {
+    const name = (path ?? "").split("/").pop();
+    if (RC[name] && !found.includes(name)) found.push(name);
+  }
+  return found.length ? found : ["zsh"];
 }
 
 /**
@@ -1588,6 +1650,13 @@ async function install(args, remove = false) {
       const kind = kindOf(rc);
       const before = readText(rc);
       const next = withShellBlock(before.replace(/^﻿/, ""), { remove, kind });
+      // fish's file is Revive's own: it goes once nothing else is in it.
+      if (remove && kind === "fish" && !next.trim()) {
+        rmSync(rc);
+        rmSync(`${rc}.revive-backup`, { force: true });
+        changed.push(rc);
+        continue;
+      }
       if (save(rc, withBom(kind, next, { existed: existsSync(rc), had: before.startsWith("﻿") }))) changed.push(rc);
     }
     if (IS_WIN && !remove) {

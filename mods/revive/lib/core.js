@@ -748,6 +748,12 @@ export const isShell = (argv) => SHELLS.has(base(String(argv?.[0] ?? "").replace
 /** Whether a command line is PowerShell's (7 or 5.1). */
 export const isPowerShell = (argv) => ["pwsh", "powershell"].includes(base(argv?.[0]));
 
+/** Whether a command line is fish's: `fish`, `-fish` (a login shell), `/usr/bin/fish -l`. */
+export const isFish = (argv) => base(String(argv?.[0] ?? "").replace(/^-/, "")) === "fish";
+
+/** The dialect a terminal's shell reads, from its command line. */
+export const dialectFor = (argv) => (isPowerShell(argv) ? "pwsh" : isFish(argv) ? "fish" : "posix");
+
 /**
  * Whether a PowerShell or cmd command line waits at its own prompt. herdr-core
  * starts PowerShell as `pwsh -NoExit -Command <its prompt hook>`: with
@@ -855,8 +861,9 @@ export function needsCommand(rec, { dialect = "posix" } = {}) {
     const cd = rec.cwd ? `Set-Location -LiteralPath ${psQuote(rec.cwd)}; ` : "";
     return `${cd}& ${psQuote(argv[0])}${added}${argv.length > 1 ? ` ${argv.slice(1).map(psQuote).join(" ")}` : ""}`;
   }
-  const cd = rec.cwd ? `cd -- ${shQuote(rec.cwd)} && ` : "";
-  return `${cd}${shJoin(argv.slice(0, 1))}${added}${argv.length > 1 ? ` ${shJoin(argv.slice(1))}` : ""}`;
+  const [quote, join] = dialectOf(dialect) === "fish" ? [fishQuote, fishJoin] : [shQuote, shJoin];
+  const cd = rec.cwd ? `cd -- ${quote(rec.cwd)} && ` : "";
+  return `${cd}${join(argv.slice(0, 1))}${added}${argv.length > 1 ? ` ${join(argv.slice(1))}` : ""}`;
 }
 
 /** What to do by hand for a record with needs, as one sentence ending in the command. */
@@ -905,6 +912,19 @@ export function shQuote(word) {
 export const shJoin = (argv) => argv.map(shQuote).join(" ");
 
 /**
+ * One word for fish, quoted only when it needs to be. In fish's single quotes
+ * only `\\` and `\'` are escapes, so both are escaped and nothing else is.
+ * Bare words leave out what fish expands: `$`, `*`, `?`, `~`, `{}`, `()`,
+ * `%` (process expansion in older fish) and `@`.
+ */
+export function fishQuote(word) {
+  const s = String(word);
+  return /^[A-Za-z0-9_+=:,./-]+$/.test(s) ? s : `'${s.replace(/[\\']/g, "\\$&")}'`;
+}
+
+export const fishJoin = (argv) => argv.map(fishQuote).join(" ");
+
+/**
  * One word for PowerShell, quoted only when it needs to be. In a single-quoted
  * string PowerShell ends the string at `'` and also at the typographic quotes
  * U+2018–U+201B, so each of them is doubled, as PowerShell's own escaping does.
@@ -931,9 +951,9 @@ export const psString = (text) => `'${String(text).replace(/['‘’‚‛]/g, "
 /** A command line PowerShell runs with `&`: the program, then its arguments. */
 export const psJoin = (argv) => `& ${psQuote(argv[0])}${argv.length > 1 ? ` ${argv.slice(1).map(psQuote).join(" ")}` : ""}`;
 
-/** The two shell dialects Revive writes: POSIX sh (zsh, bash) and PowerShell (Windows). */
-export const DIALECTS = ["posix", "pwsh"];
-const dialectOf = (d) => (d === "pwsh" ? "pwsh" : "posix");
+/** The shell dialects Revive writes: POSIX sh (zsh, bash), fish and PowerShell (Windows). */
+export const DIALECTS = ["posix", "fish", "pwsh"];
+const dialectOf = (d) => (DIALECTS.includes(d) ? d : "posix");
 
 /**
  * How the shell's notes are drawn: ANSI's own colors, so they follow the
@@ -948,9 +968,11 @@ const SGR = { accent: "\\033[1;34m", warn: "\\033[1;33m", caution: "\\033[33m", 
  * (style null for plain). The texts go in as quoted arguments, never in the
  * format, so a `%` or a quote in them prints as it is.
  */
-export function printfLine(parts) {
+export function printfLine(parts, { dialect = "posix" } = {}) {
   const format = parts.map(([style]) => (style ? `${SGR[style]}%s\\033[0m` : "%s")).join("");
-  return `printf '${format}\\n' ${parts.map(([, text]) => shQuote(text)).join(" ")}`;
+  // The format holds only `\033`, `\n`, `%s` and SGR digits, read alike by sh's and fish's printf.
+  const quote = dialectOf(dialect) === "fish" ? fishQuote : shQuote;
+  return `printf '${format}\\n' ${parts.map(([, text]) => quote(text)).join(" ")}`;
 }
 
 const num = (v) => (v === undefined || v === "" || v === null ? null : Number.isFinite(Number(v)) ? Number(v) : null);
@@ -1096,8 +1118,10 @@ export function resumeLine(rec, { unattended = false, dialect = "posix" } = {}) 
   // Only this agent process inherits the original flags, so its SessionStart
   // (and compaction hooks) won't erase the flags omitted from its argv. A
   // later manual launch has its own environment and records its own flags.
-  const context = unattended ? `REVIVE_RESUME=${shQuote(JSON.stringify({ agent: rec.agent, session: rec.session, flags: safeFlags(rec.agent, rec.flags ?? []) }))} ` : "";
-  return `${rec.cwd ? `cd -- ${shQuote(rec.cwd)} && ` : ""}${context}${shJoin(argv)}`;
+  // fish (3.1 and later) reads `cd -- x && VAR=x cmd` the same way, with its own quoting.
+  const [quote, join] = dialectOf(dialect) === "fish" ? [fishQuote, fishJoin] : [shQuote, shJoin];
+  const context = unattended ? `REVIVE_RESUME=${quote(JSON.stringify({ agent: rec.agent, session: rec.session, flags: safeFlags(rec.agent, rec.flags ?? []) }))} ` : "";
+  return `${rec.cwd ? `cd -- ${quote(rec.cwd)} && ` : ""}${context}${join(argv)}`;
 }
 
 /**
@@ -1151,6 +1175,54 @@ export function resumeScript(rec, engine) {
 }
 
 /**
+ * resumeScript for fish, run by Revive's file in fish's conf.d at the first
+ * prompt. The same steps as the POSIX script: the note, the folder, the agent
+ * with the flags an automatic resume keeps, `failed` when the agent quits with
+ * an error within 15 seconds, and the terminal's own device handed to the
+ * agent. fish has no `$SECONDS`, so the time comes from `date +%s`; the
+ * variables are local to the block, so none stays in the person's shell.
+ */
+export function resumeScriptFish(rec, engine) {
+  const line = resumeLine(rec, { unattended: true, dialect: "fish" });
+  if (!line) return "";
+  const name = AGENTS[rec.agent].name;
+  const { dropped } = attendedFlags(rec.agent, safeFlags(rec.agent, rec.flags ?? []));
+  const fish = { dialect: "fish" };
+  const notes = [printfLine([
+    ["accent", "↻ Revive"], [null, "  resuming "], ["strong", name], [null, ` session ${shortId(rec.session)}`],
+    ["dim", " · REVIVE_AUTO=0 skips this"],
+  ], fish)];
+  if (restores(rec)) notes.push(printfLine([["caution", RESTORE_NOTE]], fish));
+  if (dropped.length) {
+    notes.push(printfLine([["caution", `  without ${dropped.join(", ")} (only a resume from the Revive dialog keeps ${dropped.length > 1 ? "them" : "it"})`]], fish));
+  }
+  const body = [
+    ...notes.map((n) => `    ${n}`),
+    "    set -l __revive_t (date +%s)",
+    `    ${line}`,
+    `    if test $status -ne 0; and test (math (date +%s) - $__revive_t) -lt 15; node ${fishQuote(engine)} failed; end`,
+  ];
+  return [
+    "begin",
+    "  set -l __revive_tty",
+    "  if set -q REVIVE_TTY; set __revive_tty $REVIVE_TTY",
+    "  else; set __revive_tty /dev/(ps -o tty= -p $fish_pid 2>/dev/null | string trim); end",
+    // `/dev/`, `/dev/?` and `/dev/-`: ps found no terminal. A device that can't be written isn't handed over.
+    "  if string match -qr '^/dev/($|[?-])' -- $__revive_tty; or not test -w $__revive_tty; set __revive_tty; end",
+    "  if test -n \"$__revive_tty\"",
+    "    begin",
+    ...body.map((l) => `  ${l}`),
+    "    end <$__revive_tty >$__revive_tty 2>&1",
+    "  else",
+    "    begin",
+    ...body.map((l) => `  ${l}`),
+    "    end",
+    "  end",
+    "end",
+  ].join("\n");
+}
+
+/**
  * PowerShell's `printfLine`: one line of styled parts, each `[style, text]`.
  * The texts are single-quoted strings, joined with the escape character
  * built at run time (`[char]27`; Windows PowerShell 5.1 has no `` `e ``).
@@ -1182,7 +1254,7 @@ export function notResumingLine(rec, why, { dialect = "posix" } = {}) {
     ["warn", "↻ Revive"], [null, `  not resuming ${AGENTS[rec.agent].name} session ${shortId(rec.session)}: ${why}.`],
     ["dim", " Resume it by hand from the Revive dialog."],
   ];
-  return dialectOf(dialect) === "pwsh" ? ["& {", ...PS_UTF8_ON, `  ${psLine(parts)}`, `  ${PS_UTF8_OFF}`, "}"].join("\n") : printfLine(parts);
+  return dialectOf(dialect) === "pwsh" ? ["& {", ...PS_UTF8_ON, `  ${psLine(parts)}`, `  ${PS_UTF8_OFF}`, "}"].join("\n") : printfLine(parts, { dialect });
 }
 
 /**

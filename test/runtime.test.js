@@ -2,6 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { engineRunner, onWindows } from "../mods/revive/lib/runtime.js";
 
+// Tests never install into the account shell or the real config folder: only the shell a test names.
+process.env.REVIVE_ACCOUNT_SHELL = "";
+delete process.env.XDG_CONFIG_HOME;
+
 test("the engine runs with a host path outside WSL", async () => {
   const calls = [];
   const exec = async (...args) => { calls.push(args); return { code: 0, stdout: "{}", stderr: "" }; };
